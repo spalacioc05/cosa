@@ -2,6 +2,8 @@ import { useEffect, useState, useMemo } from 'react'
 import axios from 'axios'
 import './App.css'
 import { FiPercent, FiDivide, FiPlus, FiMinus, FiX } from 'react-icons/fi'
+import 'katex/dist/katex.min.css'
+import { BlockMath, InlineMath } from 'react-katex'
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:3000'
 
@@ -152,7 +154,7 @@ function Calculator({ tipo, onResult }) {
   )
 }
 
-function History() {
+function History({ onSelectItem }) {
   const [items, setItems] = useState([])
   useEffect(()=>{ axios.get(`${API}/historial`).then(r=>setItems(r?.data?.data || [])).catch(()=>{}) }, [])
   return (
@@ -161,7 +163,7 @@ function History() {
       <div className="hist-list">
         {items.length===0 && <div className="empty">Sin operaciones</div>}
         {items.map((it) => (
-          <div key={it.id_operacion} className="hist-item">
+          <div key={it.id_operacion} className="hist-item clickable" onClick={()=> onSelectItem && onSelectItem(it)}>
             <div className="hist-top"><strong>{it.tipo_operacion}</strong> · {new Date(it.fecha_creacion).toLocaleString()}</div>
             <div className="hist-body">Entrada: {JSON.stringify(it.datos_entrada)}</div>
             <div className="hist-body">Resultado: {it.resultado}</div>
@@ -170,6 +172,81 @@ function History() {
       </div>
     </div>
   )
+}
+
+function MathResultView({ data, error }){
+  if (error) return <div className="error">{error}</div>
+  if (!data) return <pre className="result">Sin cálculo</pre>
+  const { id_tipo_operacion, datos_entrada, resultado, pasos } = data
+  const t = Number(id_tipo_operacion)
+  const lines = buildMath(t, datos_entrada, resultado, pasos)
+  return (
+    <div className="math-view">
+      {lines.map((line, idx) => (
+        <div key={idx} className="math-line">
+          {line.type === 'block' ? <BlockMath math={line.tex} /> : <InlineMath math={line.tex} />}
+          {line.note && <div className="note">{line.note}</div>}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function buildMath(t, input = {}, result, rawSteps = []){
+  const lines = []
+  try {
+    if (t === 1){
+      const a = Number(input.a), b = Number(input.b), c = Number(input.c)
+      const D = b*b - 4*a*c
+      lines.push({ type:'block', tex: `${a}x^{2} + ${b}x + ${c} = 0` })
+      lines.push({ type:'block', tex: `D = b^{2}-4ac = ${b}^{2} - 4\\cdot ${a} \\cdot ${c} = ${D}` })
+      if (D < 0){
+        lines.push({ type:'block', tex: `\\text{No tiene raíces reales}` })
+      } else {
+        lines.push({ type:'block', tex: `x = \\frac{-b \\pm \\sqrt{D}}{2a} = \\frac{-(${b}) \\pm \\sqrt{${D}}}{2\\cdot ${a}}` })
+        if (typeof result === 'string' && result.includes('x1=')){
+          const [x1s, x2s] = result.split(',').map(s=>s.split('=')[1])
+          lines.push({ type:'block', tex: `x_{1} = ${x1s} \\quad , \\quad x_{2} = ${x2s}` })
+        }
+      }
+    } else if (t === 2){
+      const valor = Number(input.valor), p = Number(input.porcentaje)
+      const expr = `\\text{Resultado} = \\frac{${valor} \\cdot ${p}}{100}`
+      lines.push({ type:'block', tex: expr })
+      lines.push({ type:'block', tex: `= ${Number(result)}` })
+    } else if (t === 3){
+      const a = Number(input.a), b = Number(input.b), c = Number(input.c)
+      lines.push({ type:'block', tex: `\\frac{a}{b} = \\frac{?}{c} \\Rightarrow x = \\frac{b \\cdot c}{a}` })
+      lines.push({ type:'block', tex: `x = \\frac{${b} \\cdot ${c}}{${a}} = ${Number(result)}` })
+    } else if (t === 4){
+      const x = Number(input.x), y = Number(input.y), op = input.op || '+'
+      const safeOp = op === 'x' ? '\\cdot' : (op === '*' ? '\\cdot' : op)
+      lines.push({ type:'block', tex: `${x} ${safeOp} ${y} = ${result}` })
+    }
+  } catch(e){
+    // fallback
+  }
+  if (Array.isArray(rawSteps) && rawSteps.length){
+    lines.push({ type:'block', tex: `\\text{Procedimiento:}` })
+    rawSteps.forEach((s)=>{
+      const tex = toTex(s)
+      lines.push({ type:'block', tex })
+    })
+  }
+  if (!lines.length) {
+    lines.push({ type:'block', tex: `\\text{Resultado: } ${String(result)}` })
+  }
+  return lines
+}
+
+function toTex(s){
+  if (!s) return '\\text{}'
+  let t = String(s)
+  t = t.replaceAll('^2', '^{2}')
+  t = t.replaceAll('*', ' \\cdot ')
+  t = t.replaceAll('sqrt', '\\sqrt')
+  t = t.replaceAll('→', ' \\to ')
+  return t
 }
 
 function OpHistory({ tipo }) {
@@ -203,6 +280,7 @@ export default function App() {
   const [stage, setStage] = useState('select')
   const [tipo, setTipo] = useState(null)
   const [lastResult, setLastResult] = useState(null)
+  const [modalItem, setModalItem] = useState(null)
 
   function handleSelect(t) { setTipo(t); setStage('calc'); setLastResult(null) }
 
@@ -228,25 +306,37 @@ export default function App() {
           <div className="result-card">
             <h3>Resultado</h3>
             {lastResult ? (
-              <div className="pretty-result">
-                {lastResult?.data?.resultado && <div className="res-line"><strong>Resultado:</strong> {lastResult.data.resultado}</div>}
-                {Array.isArray(lastResult?.data?.pasos) && lastResult.data.pasos.length>0 && (
-                  <div className="res-steps">
-                    <div className="steps-title">Procedimiento</div>
-                    <ol>
-                      {lastResult.data.pasos.map((p,i)=>(<li key={i}>{p}</li>))}
-                    </ol>
-                  </div>
-                )}
-                {!lastResult?.data && lastResult?.error && <div className="error">{lastResult.error}</div>}
-              </div>
+              <MathResultView data={lastResult?.data} error={lastResult?.error} />
             ) : (
               <pre className="result">Sin cálculo aún</pre>
             )}
           </div>
-          <History />
+          <History onSelectItem={setModalItem} />
         </aside>
       </main>
+      <HistoryModal item={modalItem} onClose={()=>setModalItem(null)} />
+    </div>
+  )
+}
+
+function HistoryModal({ item, onClose }){
+  if (!item) return null
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal-card" onClick={(e)=>e.stopPropagation()}>
+        <div className="modal-header">
+          <h3>Detalle de operación</h3>
+          <button className="close" onClick={onClose}>✕</button>
+        </div>
+        <div className="modal-body">
+          <MathResultView data={{
+            resultado: item.resultado,
+            pasos: item.pasos,
+            id_tipo_operacion: item.id_tipo_operacion,
+            datos_entrada: item.datos_entrada,
+          }} />
+        </div>
+      </div>
     </div>
   )
 }
